@@ -75,14 +75,14 @@ var MAX_DRAG     = 200;     // 最大拖拽距离(满力)
 var MAX_POWER    = 30;      // 最大击球速度
 var SUB_STEPS    = 6;       // 物理子步(防穿透)
 
-// 袋口(4角+2中)
+// 袋口(4角+2中) — mouthR 为弧度引力区半径, walls 为该袋口断开的库边
 var pockets = [
-  { x: L + 2, y: T + 2, r: POCKET_R,       side: "corner" },
-  { x: R - 2, y: T + 2, r: POCKET_R,       side: "corner" },
-  { x: L + 2, y: B - 2, r: POCKET_R,       side: "corner" },
-  { x: R - 2, y: B - 2, r: POCKET_R,       side: "corner" },
-  { x: CX,    y: T - 2, r: POCKET_R * 0.85, side: "side" },
-  { x: CX,    y: B + 2, r: POCKET_R * 0.85, side: "side" }
+  { x: L + 2, y: T + 2, r: POCKET_R,        mouthR: POCKET_R * 1.9, side: "corner", walls: ["left", "top"] },
+  { x: R - 2, y: T + 2, r: POCKET_R,        mouthR: POCKET_R * 1.9, side: "corner", walls: ["right", "top"] },
+  { x: L + 2, y: B - 2, r: POCKET_R,        mouthR: POCKET_R * 1.9, side: "corner", walls: ["left", "bottom"] },
+  { x: R - 2, y: B - 2, r: POCKET_R,        mouthR: POCKET_R * 1.9, side: "corner", walls: ["right", "bottom"] },
+  { x: CX,    y: T - 2, r: POCKET_R * 0.88, mouthR: POCKET_R * 1.6, side: "side",   walls: ["top"] },
+  { x: CX,    y: B + 2, r: POCKET_R * 0.88, mouthR: POCKET_R * 1.6, side: "side",   walls: ["bottom"] }
 ];
 
 // 球颜色(标准台球)
@@ -256,16 +256,16 @@ function onUp(e) {
   if (!aiming) return;
   aiming = false;
 
-  // 拖拽方向取反 = 击球方向(拉弓蓄力)
-  var dx = sx - px;
-  var dy = sy - py;
+  // 以白球为锚点: 方向 = 从指针指向白球, 力度 = 指针到白球的距离
+  // 这样拖拽时角度变化是连续的(绕白球画弧), 不会有最小角度跳变
+  var dx = cueBall.x - px;
+  var dy = cueBall.y - py;
   var dist = Math.hypot(dx, dy);
-  if (dist < 8) return;
+  if (dist < BALL_R + 6) return; // 太近,忽略
 
-  var power = Math.min(dist / MAX_DRAG, 1) * MAX_POWER;
-  var angle = Math.atan2(dy, dx);
-  cueBall.vx = Math.cos(angle) * power;
-  cueBall.vy = Math.sin(angle) * power;
+  var power = Math.min((dist - BALL_R) / MAX_DRAG, 1) * MAX_POWER;
+  cueBall.vx = (dx / dist) * power;
+  cueBall.vy = (dy / dist) * power;
 
   shots++;
   state = "moving";
@@ -285,15 +285,18 @@ function checkPocket(ball) {
     var dx = p.x - ball.x;
     var dy = p.y - ball.y;
     var dist = Math.hypot(dx, dy);
-    if (dist < p.r) {
-      if (dist < p.r * 0.5) return p;
+    if (dist < p.r * 1.15) {
+      // 深入袋口 — 无论方向直接捕获
+      if (dist < p.r * 0.62) return p;
       var sp = ball.speed();
-      if (sp < 0.12) {
-        if (dist < p.r * 0.68) return p;
+      // 慢球靠近袋口 — 重力会把它吸进去
+      if (sp < 0.25) {
+        if (dist < p.r * 0.95) return p;
         continue;
       }
+      // 运动中: 只要大致朝向袋口就捕获(阈值从 0.22 降到 0.08)
       var velComp = (ball.vx * dx + ball.vy * dy) / (dist * sp);
-      if (velComp > 0.22) return p;
+      if (velComp > 0.08) return p;
     }
   }
   return null;
@@ -327,11 +330,25 @@ function resolveBallCollision(a, b) {
 }
 
 function resolveCushion(ball) {
+  // 检查球是否在某个袋口的喇叭口区域内 — 如果在, 断开对应库边(模拟真实袋口弧度)
+  var skipLeft = false, skipRight = false, skipTop = false, skipBottom = false;
+  for (var i = 0; i < pockets.length; i++) {
+    var p = pockets[i];
+    if (Math.hypot(p.x - ball.x, p.y - ball.y) < p.mouthR) {
+      for (var w = 0; w < p.walls.length; w++) {
+        if (p.walls[w] === "left") skipLeft = true;
+        if (p.walls[w] === "right") skipRight = true;
+        if (p.walls[w] === "top") skipTop = true;
+        if (p.walls[w] === "bottom") skipBottom = true;
+      }
+    }
+  }
+
   var bounced = false; var inten = 0;
-  if (ball.x - ball.r < L) { ball.x = L + ball.r; if (ball.vx < 0) { inten = Math.abs(ball.vx); ball.vx = -ball.vx * CUSH_BOUNCE; bounced = true; } }
-  if (ball.x + ball.r > R) { ball.x = R - ball.r; if (ball.vx > 0) { inten = Math.abs(ball.vx); ball.vx = -ball.vx * CUSH_BOUNCE; bounced = true; } }
-  if (ball.y - ball.r < T) { ball.y = T + ball.r; if (ball.vy < 0) { inten = Math.abs(ball.vy); ball.vy = -ball.vy * CUSH_BOUNCE; bounced = true; } }
-  if (ball.y + ball.r > B) { ball.y = B - ball.r; if (ball.vy > 0) { inten = Math.abs(ball.vy); ball.vy = -ball.vy * CUSH_BOUNCE; bounced = true; } }
+  if (!skipLeft   && ball.x - ball.r < L) { ball.x = L + ball.r; if (ball.vx < 0) { inten = Math.abs(ball.vx); ball.vx = -ball.vx * CUSH_BOUNCE; bounced = true; } }
+  if (!skipRight  && ball.x + ball.r > R) { ball.x = R - ball.r; if (ball.vx > 0) { inten = Math.abs(ball.vx); ball.vx = -ball.vx * CUSH_BOUNCE; bounced = true; } }
+  if (!skipTop    && ball.y - ball.r < T) { ball.y = T + ball.r; if (ball.vy < 0) { inten = Math.abs(ball.vy); ball.vy = -ball.vy * CUSH_BOUNCE; bounced = true; } }
+  if (!skipBottom && ball.y + ball.r > B) { ball.y = B - ball.r; if (ball.vy > 0) { inten = Math.abs(ball.vy); ball.vy = -ball.vy * CUSH_BOUNCE; bounced = true; } }
   if (bounced && inten > 0.5) sndWall(inten);
 }
 
@@ -364,6 +381,23 @@ function respawnCueBall() {
 function updatePhysics(dt) {
   var sdt = dt / SUB_STEPS;
   for (var s = 0; s < SUB_STEPS; s++) {
+    // 袋口引力 — 模拟真实袋口弧度, 球靠近时被"吸入"
+    for (var i = 0; i < balls.length; i++) {
+      var ball0 = balls[i];
+      if (!ball0.active || ball0.pocketing > 0) continue;
+      for (var j = 0; j < pockets.length; j++) {
+        var pp = pockets[j];
+        var gdx = pp.x - ball0.x;
+        var gdy = pp.y - ball0.y;
+        var gdist = Math.hypot(gdx, gdy);
+        if (gdist < pp.mouthR && gdist > 0.5) {
+          var pull = 1 - gdist / pp.mouthR;     // 0(远) → 1(近)
+          var strength = pull * pull * 0.45;      // 二次衰减, 近处强远处弱
+          ball0.vx += (gdx / gdist) * strength * sdt;
+          ball0.vy += (gdy / gdist) * strength * sdt;
+        }
+      }
+    }
     // 移动
     for (var i = 0; i < balls.length; i++) balls[i].update(sdt);
     // 球-球碰撞
@@ -446,12 +480,12 @@ function updatePhysics(dt) {
 // ==================== 瞄准预测(射线检测) ====================
 function predictAim() {
   if (!aiming) return null;
-  var dx = sx - px, dy = sy - py;
+  var dx = cueBall.x - px, dy = cueBall.y - py;
   var dist = Math.hypot(dx, dy);
-  if (dist < 8) return null;
+  if (dist < BALL_R + 6) return null;
 
   var dirX = dx / dist, dirY = dy / dist;
-  var power = Math.min(dist / MAX_DRAG, 1);
+  var power = Math.min((dist - BALL_R) / MAX_DRAG, 1);
 
   var ox = cueBall.x, oy = cueBall.y, r = cueBall.r;
   var minT = Infinity, hitType = null, hitX = 0, hitY = 0, hitBall = null;
@@ -576,6 +610,15 @@ function drawTable() {
 function drawPockets() {
   for (var i = 0; i < pockets.length; i++) {
     var p = pockets[i];
+    // 喇叭口弧度区(渐变暗, 暗示球的捕获范围)
+    var mg = ctx.createRadialGradient(p.x, p.y, p.r * 0.7, p.x, p.y, p.mouthR);
+    mg.addColorStop(0, "rgba(0,0,0,0.45)");
+    mg.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = mg;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.mouthR, 0, Math.PI * 2);
+    ctx.fill();
+
     // 外圈
     ctx.beginPath();
     ctx.arc(p.x, p.y, p.r + 3, 0, Math.PI * 2);
@@ -874,7 +917,7 @@ function drawHint() {
   ctx.font = "13px sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText("按住屏幕向反方向拖拽 → 松手击球(拉得越远力越大)", W / 2, H - 33);
+  ctx.fillText("拖向白球反方向蓄力, 松手击球(离白球越远力越大)", W / 2, H - 33);
 
   ctx.globalAlpha = 1;
 }
