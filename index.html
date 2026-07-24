@@ -142,6 +142,8 @@ var state = "aiming";        // aiming | moving | gameover
 var aiming = false;
 var px = 0, py = 0;          // 当前指针
 var sx = 0, sy = 0;          // 拖拽起点
+var smoothAngle = null;       // 平滑瞄准角度(消除指针微抖)
+var smoothPower = 0;          // 平滑力度
 var shots = 0;
 var pocketed = [];
 var bestScore = parseInt(localStorage.getItem("poolBest") || "0") || null;
@@ -241,6 +243,8 @@ function onDown(e) {
   aiming = true;
   sx = p.x; sy = p.y;
   px = p.x; py = p.y;
+  smoothAngle = null;
+  smoothPower = 0;
   try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
 }
 
@@ -256,16 +260,12 @@ function onUp(e) {
   if (!aiming) return;
   aiming = false;
 
-  // 以白球为锚点: 方向 = 从指针指向白球, 力度 = 指针到白球的距离
-  // 这样拖拽时角度变化是连续的(绕白球画弧), 不会有最小角度跳变
-  var dx = cueBall.x - px;
-  var dy = cueBall.y - py;
-  var dist = Math.hypot(dx, dy);
-  if (dist < BALL_R + 6) return; // 太近,忽略
-
-  var power = Math.min((dist - BALL_R) / MAX_DRAG, 1) * MAX_POWER;
-  cueBall.vx = (dx / dist) * power;
-  cueBall.vy = (dy / dist) * power;
+  // 以按下位置为旋转中心: 方向 = 从当前指针指向按下点(拉弓蓄力)
+  // 使用平滑后的角度, 消除指针微抖导致的跳变
+  if (smoothAngle === null) return;
+  var power = smoothPower * MAX_POWER;
+  cueBall.vx = Math.cos(smoothAngle) * power;
+  cueBall.vy = Math.sin(smoothAngle) * power;
 
   shots++;
   state = "moving";
@@ -477,15 +477,39 @@ function updatePhysics(dt) {
   if (hintTimer > 0) hintTimer--;
 }
 
+// ==================== 瞄准平滑(消除指针抖动) ====================
+var AIM_LERP = 0.35;
+function updateSmoothAim(dt) {
+  if (!aiming) return;
+  // 以按下位置(sx,sy)为旋转中心: 方向 = 从当前指针指向按下点
+  var dx = sx - px, dy = sy - py;
+  var dist = Math.hypot(dx, dy);
+  if (dist < 8) return;
+
+  var targetAngle = Math.atan2(dy, dx);
+  var targetPower = Math.min(dist / MAX_DRAG, 1);
+
+  if (smoothAngle === null) {
+    smoothAngle = targetAngle;
+    smoothPower = targetPower;
+  } else {
+    // 角度差值(处理 -π/π 跳变)
+    var diff = targetAngle - smoothAngle;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    // 帧率无关的插值
+    var k = 1 - Math.pow(1 - AIM_LERP, dt);
+    smoothAngle += diff * k;
+    smoothPower += (targetPower - smoothPower) * k;
+  }
+}
+
 // ==================== 瞄准预测(射线检测) ====================
 function predictAim() {
-  if (!aiming) return null;
-  var dx = cueBall.x - px, dy = cueBall.y - py;
-  var dist = Math.hypot(dx, dy);
-  if (dist < BALL_R + 6) return null;
-
-  var dirX = dx / dist, dirY = dy / dist;
-  var power = Math.min((dist - BALL_R) / MAX_DRAG, 1);
+  if (!aiming || smoothAngle === null) return null;
+  var dirX = Math.cos(smoothAngle);
+  var dirY = Math.sin(smoothAngle);
+  var power = smoothPower;
 
   var ox = cueBall.x, oy = cueBall.y, r = cueBall.r;
   var minT = Infinity, hitType = null, hitX = 0, hitY = 0, hitBall = null;
@@ -917,7 +941,7 @@ function drawHint() {
   ctx.font = "13px sans-serif";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText("拖向白球反方向蓄力, 松手击球(离白球越远力越大)", W / 2, H - 33);
+  ctx.fillText("按住向反方向拖拽蓄力, 松手击球(拉得越远力越大)", W / 2, H - 33);
 
   ctx.globalAlpha = 1;
 }
@@ -1015,6 +1039,7 @@ function loop(time) {
   var dt = Math.min((time - lastTime) / 16.67, 2.5);
   lastTime = time;
 
+  if (aiming) updateSmoothAim(dt);
   if (state === "moving") updatePhysics(dt);
   // 粒子/提示在非移动状态也要更新
   if (state !== "moving") {
