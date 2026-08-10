@@ -1129,20 +1129,76 @@ function drawGameOver() {
 // ==================== 全屏管理 ====================
 var isFullscreen = false;
 var fsLostDuringAim = false;   // 拖拽过程中全屏被退出, 静默处理
+var fsIsFallback = false;      // 是否使用 CSS 兜底(非原生全屏)
 
 function enterFullscreen() {
-  var el = document.documentElement;
-  var fn = el.requestFullscreen || el.webkitRequestFullscreen || el.webkitEnterFullscreen;
-  if (fn) fn.call(el);
-  // 尝试锁定横屏方向
+  // 策略: canvas 级全屏优先(移动端兼容性最好), 不支持则 CSS 兜底
+  var tried = false;
+
+  // 1) 标准 Fullscreen API — canvas 元素
+  if (canvas.requestFullscreen) {
+    tried = true;
+    canvas.requestFullscreen().then(function () {
+      fsIsFallback = false;
+    }).catch(function () {
+      cssFullscreenFallback();
+    });
+  }
+  // 2) webkit 前缀 — canvas
+  else if (canvas.webkitRequestFullscreen) {
+    tried = true;
+    canvas.webkitRequestFullscreen();
+    fsIsFallback = false;
+    setTimeout(function () {
+      if (!isFullscreen) cssFullscreenFallback();
+    }, 300);
+  }
+  // 3) iOS 旧版 — 仅 video 有效, 对 canvas 静默失败
+  else if (canvas.webkitEnterFullscreen) {
+    tried = true;
+    canvas.webkitEnterFullscreen();
+    fsIsFallback = false;
+    setTimeout(function () {
+      if (!isFullscreen) cssFullscreenFallback();
+    }, 300);
+  }
+
+  // 4) 兜底: documentElement 级
+  if (!tried) {
+    if (document.documentElement.requestFullscreen) {
+      document.documentElement.requestFullscreen().catch(function () {
+        cssFullscreenFallback();
+      });
+    } else {
+      cssFullscreenFallback();
+    }
+  }
+
+  // 尝试锁定横屏(需全屏状态下才有效)
   if (screen.orientation && screen.orientation.lock) {
     screen.orientation.lock("landscape").catch(function () {});
   }
 }
 
+function cssFullscreenFallback() {
+  fsIsFallback = true;
+  isFullscreen = true;
+  document.body.classList.add("fs-fallback");
+}
+
 function exitFullscreen() {
-  var fn = document.exitFullscreen || document.webkitExitFullscreen;
-  if (fn) fn.call(document);
+  if (fsIsFallback) {
+    fsIsFallback = false;
+    isFullscreen = false;
+    document.body.classList.remove("fs-fallback");
+    return;
+  }
+
+  if (document.exitFullscreen) {
+    document.exitFullscreen();
+  } else if (document.webkitExitFullscreen) {
+    document.webkitExitFullscreen();
+  }
 }
 
 function toggleFullscreen() {
@@ -1151,11 +1207,12 @@ function toggleFullscreen() {
 }
 
 function onFsChange() {
+  if (fsIsFallback) return; // CSS 兜底模式自己管理状态
   var wasFs = isFullscreen;
   isFullscreen = !!(document.fullscreenElement || document.webkitFullscreenElement);
 
   if (wasFs && !isFullscreen) {
-    // 全屏被退出: 如果正在瞄准, 标记一下防止中断; 否则什么都不做
+    // 全屏被退出: 如果正在瞄准, 标记一下防止中断
     if (aiming) fsLostDuringAim = true;
   } else {
     fsLostDuringAim = false;
